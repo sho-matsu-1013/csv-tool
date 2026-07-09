@@ -2,7 +2,7 @@
 
 売上表・シフト表などのCSVをドラッグ＆ドロップするだけで、Excel不要でグループ集計できるWebツールです。
 
-**▶ デモ: https://＜あとでGitHub PagesのURLに差し替え＞**
+**▶ デモ: https://sho-matsu-1013.github.io/csv-tool/**
 
 ## 機能
 
