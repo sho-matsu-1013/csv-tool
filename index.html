@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CSVかんたん集計ツール</title>
+<style>
+  :root{
+    --bg:#f6f8fa; --panel:#ffffff; --line:#d9e0e8; --text:#1f2933;
+    --muted:#5f6b7a; --accent:#0b7285; --accent-l:#e6f4f6;
+    --ok:#2b8a3e; --bad:#c92a2a; --radius:12px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0; font-family:"Segoe UI","Hiragino Kaku Gothic ProN","Yu Gothic UI",sans-serif;
+    background:var(--bg); color:var(--text); line-height:1.7}
+  header{max-width:960px; margin:0 auto; padding:28px 20px 6px}
+  header h1{margin:0; font-size:22px}
+  header p{margin:6px 0 0; color:var(--muted); font-size:14px}
+  main{max-width:960px; margin:0 auto; padding:16px 20px 60px}
+  .panel{background:var(--panel); border:1px solid var(--line);
+    border-radius:var(--radius); padding:20px; margin-bottom:20px}
+  h2{font-size:15px; margin:0 0 12px; color:var(--accent)}
+
+  .drop{border:2px dashed var(--line); border-radius:var(--radius);
+    padding:44px 20px; text-align:center; color:var(--muted); cursor:pointer;
+    transition:all .15s}
+  .drop.over{border-color:var(--accent); background:var(--accent-l)}
+  .drop strong{color:var(--text)}
+  #file{display:none}
+
+  .controls{display:flex; gap:14px; flex-wrap:wrap; align-items:end}
+  .ctrl label{display:block; font-size:12px; color:var(--muted); margin-bottom:4px}
+  select{padding:8px 10px; border:1px solid var(--line); border-radius:8px;
+    background:#fff; font-size:14px; min-width:160px}
+  button{padding:9px 22px; border:none; border-radius:8px; background:var(--accent);
+    color:#fff; font-size:14px; cursor:pointer}
+  button:hover{opacity:.9}
+  button.ghost{background:#fff; color:var(--accent); border:1px solid var(--accent)}
+
+  table{border-collapse:collapse; width:100%; font-size:13px; background:#fff}
+  th,td{border:1px solid var(--line); padding:7px 10px; text-align:left}
+  th{background:#eef2f6; font-weight:600}
+  td.num{text-align:right; font-variant-numeric:tabular-nums}
+  .scroll{overflow-x:auto; max-height:340px; overflow-y:auto}
+
+  .msg{font-size:13px; margin-top:10px}
+  .msg.ok{color:var(--ok)} .msg.bad{color:var(--bad)}
+  .hidden{display:none}
+  .foot{color:var(--muted); font-size:12px; text-align:center; padding-bottom:30px}
+  .pill{display:inline-block; background:var(--accent-l); color:var(--accent);
+    border-radius:999px; font-size:12px; padding:2px 10px; margin-left:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>CSVかんたん集計ツール</h1>
+  <p>売上表・シフト表などのCSVを放り込むだけで、Excel不要でグループ集計。データはブラウザ内で処理され、外部送信されません。</p>
+</header>
+<main>
+  <div class="panel">
+    <h2>1. CSVファイルを読み込む</h2>
+    <div class="drop" id="drop">
+      <strong>ここにCSVをドラッグ＆ドロップ</strong><br>またはクリックしてファイルを選択<br>
+      <span style="font-size:12px">（1行目は見出し行として扱います／UTF-8・Shift_JIS対応）</span>
+    </div>
+    <input type="file" id="file" accept=".csv,text/csv">
+    <div class="msg" id="loadMsg"></div>
+  </div>
+
+  <div class="panel hidden" id="setup">
+    <h2>2. 集計方法を選ぶ</h2>
+    <div class="controls">
+      <div class="ctrl">
+        <label>グループ化する列（例：商品名・担当者）</label>
+        <select id="groupCol"></select>
+      </div>
+      <div class="ctrl">
+        <label>集計する列（例：金額・数量）</label>
+        <select id="valCol"></select>
+      </div>
+      <div class="ctrl">
+        <label>集計方法</label>
+        <select id="aggType">
+          <option value="sum">合計</option>
+          <option value="avg">平均</option>
+          <option value="count">件数</option>
+          <option value="max">最大</option>
+          <option value="min">最小</option>
+        </select>
+      </div>
+      <button id="run">集計する</button>
+    </div>
+  </div>
+
+  <div class="panel hidden" id="result">
+    <h2>3. 集計結果 <span class="pill" id="resultInfo"></span></h2>
+    <div class="scroll"><table id="resultTable"></table></div>
+    <div style="margin-top:14px; display:flex; gap:10px">
+      <button id="dl">結果をCSVでダウンロード</button>
+      <button class="ghost" id="copy">クリップボードにコピー</button>
+    </div>
+    <div class="msg" id="actMsg"></div>
+  </div>
+
+  <div class="panel hidden" id="preview">
+    <h2>読み込んだデータ（先頭20行）</h2>
+    <div class="scroll"><table id="previewTable"></table></div>
+  </div>
+</main>
+<div class="foot">© CSVかんたん集計ツール — ポートフォリオ作品。データは端末外へ送信されません。</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let headers = [], rows = [], lastResult = null;
+
+// ---- CSV parse (quoted fields対応の簡易パーサ) ----
+function parseCSV(text){
+  const out = []; let row = [], cur = '', inQ = false;
+  text = text.replace(/\r\n?/g, '\n');
+  for(let i=0; i<text.length; i++){
+    const c = text[i];
+    if(inQ){
+      if(c === '"'){ if(text[i+1] === '"'){ cur += '"'; i++; } else inQ = false; }
+      else cur += c;
+    }else{
+      if(c === '"') inQ = true;
+      else if(c === ','){ row.push(cur); cur=''; }
+      else if(c === '\n'){ row.push(cur); out.push(row); row=[]; cur=''; }
+      else cur += c;
+    }
+  }
+  if(cur !== '' || row.length) { row.push(cur); out.push(row); }
+  return out.filter(r => r.some(c => c.trim() !== ''));
+}
+
+// ---- file load (UTF-8 → 文字化けならShift_JIS再読込) ----
+function loadFile(file){
+  if(!file){ return; }
+  const readAs = (enc, cb) => {
+    const fr = new FileReader();
+    fr.onload = () => cb(fr.result);
+    fr.readAsText(file, enc);
+  };
+  readAs('UTF-8', text => {
+    if(text.includes('�')){ readAs('Shift_JIS', t => ingest(t, file.name)); }
+    else ingest(text, file.name);
+  });
+}
+
+function ingest(text, name){
+  const data = parseCSV(text);
+  if(data.length < 2){
+    $('loadMsg').textContent = '読み込めませんでした。見出し行＋データ行のあるCSVを指定してください。';
+    $('loadMsg').className = 'msg bad'; return;
+  }
+  headers = data[0].map((h,i) => h.trim() || `列${i+1}`);
+  rows = data.slice(1);
+  $('loadMsg').textContent = `「${name}」を読み込みました（${rows.length}行 × ${headers.length}列）`;
+  $('loadMsg').className = 'msg ok';
+
+  // 列選択肢を生成。値列は数値率の高い列を初期選択
+  const numScore = headers.map((_,ci) =>
+    rows.filter(r => r[ci] !== undefined && r[ci] !== '' && !isNaN(parseFloat(String(r[ci]).replace(/[,¥\s]/g,'')))).length);
+  const opts = headers.map((h,i)=>`<option value="${i}">${h}</option>`).join('');
+  $('groupCol').innerHTML = opts;
+  $('valCol').innerHTML = opts;
+  $('valCol').value = numScore.indexOf(Math.max(...numScore));
+
+  renderTable($('previewTable'), headers, rows.slice(0,20));
+  $('setup').classList.remove('hidden');
+  $('preview').classList.remove('hidden');
+  $('result').classList.add('hidden');
+}
+
+function toNum(v){
+  const n = parseFloat(String(v ?? '').replace(/[,¥\s]/g,''));
+  return isNaN(n) ? null : n;
+}
+
+// ---- aggregate ----
+function aggregate(){
+  const g = +$('groupCol').value, v = +$('valCol').value, type = $('aggType').value;
+  const groups = new Map();
+  for(const r of rows){
+    const key = (r[g] ?? '').trim() || '（空欄）';
+    if(!groups.has(key)) groups.set(key, []);
+    const n = toNum(r[v]);
+    if(n !== null) groups.get(key).push(n);
+    else if(type === 'count') groups.get(key).push(0); // 件数は非数値もカウント
+  }
+  const fn = {
+    sum: a => a.reduce((s,x)=>s+x,0),
+    avg: a => a.length ? a.reduce((s,x)=>s+x,0)/a.length : 0,
+    count: a => a.length,
+    max: a => a.length ? Math.max(...a) : 0,
+    min: a => a.length ? Math.min(...a) : 0,
+  }[type];
+  const label = {sum:'合計', avg:'平均', count:'件数', max:'最大', min:'最小'}[type];
+
+  const result = [...groups.entries()]
+    .map(([k,a]) => [k, fn(a)])
+    .sort((a,b) => b[1]-a[1]);
+
+  const rHeaders = [headers[g], `${headers[v]}の${label}`];
+  const rRows = result.map(([k,n]) => [k, formatNum(n)]);
+  lastResult = {headers:rHeaders, rows:result.map(([k,n])=>[k,n])};
+
+  renderTable($('resultTable'), rHeaders, rRows, true);
+  $('resultInfo').textContent = `${result.length}グループ`;
+  $('result').classList.remove('hidden');
+  $('actMsg').textContent = '';
+  $('result').scrollIntoView({behavior:'smooth'});
+}
+
+function formatNum(n){
+  return Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined,{maximumFractionDigits:2});
+}
+
+function renderTable(el, hs, rs, numLast=false){
+  el.innerHTML = '<tr>' + hs.map(h=>`<th>${esc(h)}</th>`).join('') + '</tr>' +
+    rs.map(r => '<tr>' + r.map((c,i) =>
+      `<td class="${numLast && i===r.length-1 ? 'num':''}">${esc(String(c ?? ''))}</td>`).join('') + '</tr>').join('');
+}
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// ---- export ----
+function resultCSV(){
+  if(!lastResult) return '';
+  const q = s => `"${String(s).replace(/"/g,'""')}"`;
+  return [lastResult.headers.map(q).join(','),
+    ...lastResult.rows.map(r => r.map(q).join(','))].join('\r\n');
+}
+$('dl').onclick = () => {
+  const blob = new Blob(['﻿' + resultCSV()], {type:'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = '集計結果.csv'; a.click();
+  URL.revokeObjectURL(a.href);
+};
+$('copy').onclick = async () => {
+  const tsv = lastResult.headers.join('\t') + '\n' +
+    lastResult.rows.map(r=>r.join('\t')).join('\n');
+  await navigator.clipboard.writeText(tsv);
+  $('actMsg').textContent = 'コピーしました。そのままExcelに貼り付けられます。';
+  $('actMsg').className = 'msg ok';
+};
+
+// ---- events ----
+const drop = $('drop');
+drop.onclick = () => $('file').click();
+$('file').onchange = e => loadFile(e.target.files[0]);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); loadFile(e.dataTransfer.files[0]); };
+$('run').onclick = aggregate;
+</script>
+</body>
+</html>
